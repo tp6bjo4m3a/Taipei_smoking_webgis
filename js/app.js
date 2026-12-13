@@ -715,23 +715,21 @@ function initCollapsiblePanel() {
   const panel = document.getElementById("control-panel");
   if (!panel || document.getElementById("btn-open-panel")) return;
 
-  // 注入收合動畫與懸浮按鈕樣式
+  // 注入收合與懸浮按鈕樣式（改用 display 切換，避免手機版 transform 撐開版面導致按鈕跑出螢幕外）
   const style = document.createElement("style");
   style.textContent = `
     html, body {
       overflow: hidden;
+      overflow-x: clip;
     }
     #control-panel {
       z-index: 2000 !important;
-      transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease;
       max-height: calc(100vh - 32px);
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
     }
     #control-panel.collapsed {
-      transform: translateX(calc(100% + 24px));
-      opacity: 0;
-      pointer-events: none;
+      display: none !important;
     }
     .panel-header-row {
       display: flex;
@@ -766,15 +764,15 @@ function initCollapsiblePanel() {
       position: fixed;
       top: 16px;
       right: 16px;
-      z-index: 2001 !important;
+      z-index: 9999 !important;
       background: #198754;
       color: #ffffff;
-      border: none;
+      border: 2px solid #ffffff;
       border-radius: 999px;
       padding: 10px 16px;
       font-size: 14px;
       font-weight: bold;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
       cursor: pointer;
       display: none;
       align-items: center;
@@ -782,7 +780,7 @@ function initCollapsiblePanel() {
       -webkit-tap-highlight-color: transparent;
     }
     .floating-open-btn.visible {
-      display: flex;
+      display: inline-flex !important;
     }
     .floating-open-btn:active {
       background: #146c43;
@@ -912,7 +910,9 @@ function initCollapsiblePanel() {
 
   function setCollapsed(isCollapsed) {
     panel.classList.toggle("collapsed", isCollapsed);
+    panel.style.display = isCollapsed ? "none" : "block";
     openBtn.classList.toggle("visible", isCollapsed);
+    openBtn.style.display = isCollapsed ? "inline-flex" : "none";
   }
 
   closeBtn.addEventListener("click", () => setCollapsed(true));
