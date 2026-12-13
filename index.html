@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>臺北市吸菸區與禁菸區空間查詢系統</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <!-- Leaflet MarkerCluster CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="control-panel">
+    <h2>臺北市吸菸／禁菸地圖</h2>
+
+    <button id="btn-locate" class="primary-btn">📍 定位並找最近吸菸區</button>
+    <div id="status-box" class="status-box hidden"></div>
+
+    <div class="control-group">
+      <label for="district-filter">行政區篩選：</label>
+      <select id="district-filter">
+        <option value="ALL">全部行政區</option>
+        <option value="中正區">中正區</option>
+        <option value="大同區">大同區</option>
+        <option value="中山區">中山區</option>
+        <option value="松山區">松山區</option>
+        <option value="大安區">大安區</option>
+        <option value="萬華區">萬華區</option>
+        <option value="信義區">信義區</option>
+        <option value="士林區">士林區</option>
+        <option value="北投區">北投區</option>
+        <option value="內湖區">內湖區</option>
+        <option value="南港區">南港區</option>
+        <option value="文山區">文山區</option>
+      </select>
+    </div>
+
+    <div class="control-group">
+      <label class="checkbox-label">
+        <input type="checkbox" id="toggle-smoking" checked />
+        <span class="legend-dot green"></span> 指定吸菸區（點位）
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" id="toggle-nosmoke-poly" checked />
+        <span class="legend-box red"></span> 禁菸區範圍（公園／校園）
+      </label>
+      <label class="checkbox-label">
+        <input type="checkbox" id="toggle-nosmoke-pt" checked />
+        <span class="legend-dot red"></span> 禁菸場所（超商騎樓等）
+      </label>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+  <!-- Leaflet & 外掛 JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <!-- Turf.js 空間運算 -->
+  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
