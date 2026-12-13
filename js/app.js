@@ -2,8 +2,8 @@
 const map = L.map("map").setView([25.0375, 121.555], 14);
 
 // 載入淺色簡約底圖，凸顯紅綠圖層
-L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
-  attribution: "&copy; OpenStreetMap contributors &copy; CARTO",
+L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}", {
+  attribution: "&copy; 內政部國土測繪中心",
   maxZoom: 19
 }).addTo(map);
 
