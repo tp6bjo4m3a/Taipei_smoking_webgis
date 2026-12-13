@@ -1,7 +1,7 @@
 // 初始化地圖（預設中心點：臺北市政府／大安信義交界）
 const map = L.map("map").setView([25.0375, 121.555], 14);
 
-// 載入淺色簡約底圖，凸顯紅綠圖層
+// 載入內政部國土測繪中心（NLSC）臺灣通用電子地圖
 L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}", {
   attribution: "&copy; 內政部國土測繪中心",
   maxZoom: 19
@@ -11,9 +11,11 @@ L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}
 let smokingRawData = null;
 let noSmokePointRawData = null;
 let noSmokePolyRawData = null;
+let noSmokeLineRawData = null;
 
 const smokingLayerGroup = L.layerGroup().addTo(map);
 const noSmokePolyLayerGroup = L.layerGroup().addTo(map);
+const noSmokeLineLayerGroup = L.layerGroup().addTo(map);
 const noSmokeClusterGroup = L.markerClusterGroup({
   chunkedLoading: true,
   maxClusterRadius: 50
@@ -44,26 +46,48 @@ function cleanValue(val) {
   return str.toUpperCase() === "NULL" ? "" : str;
 }
 
-// 同時載入三個 GeoJSON 檔案
-Promise.all([
-  fetch("data/smoking_areas.geojson").then((res) => res.json()),
-  fetch("data/no_smoking_points.geojson").then((res) => res.json()),
-  fetch("data/no_smoking_polygons.geojson").then((res) => res.json())
-])
-  .then(([smokingData, noSmokePts, noSmokePolys]) => {
-    smokingRawData = smokingData;
-    noSmokePointRawData = noSmokePts;
-    noSmokePolyRawData = noSmokePolys;
-    renderLayers("ALL");
-  })
-  .catch((err) => {
-    console.error("GeoJSON 載入失敗，請確認檔案路徑與檔名：", err);
-  });
+// 獨立載入四個 GeoJSON 檔案
+async function loadGeoJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} (HTTP ${res.status})`);
+  return res.json();
+}
+
+Promise.allSettled([
+  loadGeoJson("data/smoking_areas.geojson"),
+  loadGeoJson("data/no_smoking_points.geojson"),
+  loadGeoJson("data/no_smoking_polygons.geojson"),
+  loadGeoJson("data/no_smoking_lines.geojson")
+]).then((results) => {
+  const errors = [];
+
+  if (results[0].status === "fulfilled") smokingRawData = results[0].value;
+  else errors.push(results[0].reason.message);
+
+  if (results[1].status === "fulfilled") noSmokePointRawData = results[1].value;
+  else errors.push(results[1].reason.message);
+
+  if (results[2].status === "fulfilled") noSmokePolyRawData = results[2].value;
+  else errors.push(results[2].reason.message);
+
+  if (results[3].status === "fulfilled") noSmokeLineRawData = results[3].value;
+  else errors.push(results[3].reason.message);
+
+  renderLayers("ALL");
+
+  if (errors.length > 0) {
+    const statusBox = document.getElementById("status-box");
+    statusBox.classList.remove("hidden");
+    statusBox.classList.add("warning");
+    statusBox.innerHTML = `⚠️ 以下資料載入失敗，請檢查 GitHub 路徑與檔名：<br/>${errors.join("<br/>")}`;
+  }
+});
 
 // 依行政區渲染圖層
 function renderLayers(selectedDistrict) {
   smokingLayerGroup.clearLayers();
   noSmokePolyLayerGroup.clearLayers();
+  noSmokeLineLayerGroup.clearLayers();
   noSmokeClusterGroup.clearLayers();
 
   const filterByDistrict = (feature) => {
@@ -73,7 +97,7 @@ function renderLayers(selectedDistrict) {
     return district.includes(selectedDistrict);
   };
 
-  // 1. 指定吸菸區（對應屬性：行政區、地點、地址、樣態、開放時間、相對位置、照片連結、管理單位、管理單位電話、備註）
+  // 1. 指定吸菸區
   if (smokingRawData) {
     L.geoJSON(smokingRawData, {
       filter: filterByDistrict,
@@ -140,7 +164,35 @@ function renderLayers(selectedDistrict) {
     }).addTo(noSmokePolyLayerGroup);
   }
 
-  // 3. 禁菸區（點位，加入聚合叢集）
+  // 3. 禁菸區（線段：人行道／街廓）
+  if (noSmokeLineRawData) {
+    L.geoJSON(noSmokeLineRawData, {
+      filter: filterByDistrict,
+      style: {
+        color: "#dc3545",
+        weight: 4,
+        opacity: 0.85
+      },
+      onEachFeature: (feature, layer) => {
+        const p = feature.properties || {};
+        const title = cleanValue(p["禁菸區範圍"]) || cleanValue(p["Name"]) || "禁菸路段";
+        const category = cleanValue(p["類別"]) || "-";
+        const desc = cleanValue(p["禁菸場所說明"]) || "-";
+        const addr = cleanValue(p["地址"]) || "-";
+
+        layer.bindPopup(`
+          <div style="font-size:13px;line-height:1.5;max-width:250px;">
+            <strong style="color:#dc3545;font-size:14px;">[禁菸路段] ${title}</strong><br/>
+            <b>類別：</b>${category}<br/>
+            <b>說明：</b>${desc}<br/>
+            <b>地址：</b>${addr}
+          </div>
+        `);
+      }
+    }).addTo(noSmokeLineLayerGroup);
+  }
+
+  // 4. 禁菸區（點位，加入聚合叢集）
   if (noSmokePointRawData) {
     const ptGeoJson = L.geoJSON(noSmokePointRawData, {
       filter: filterByDistrict,
@@ -179,6 +231,10 @@ document.getElementById("toggle-nosmoke-poly").addEventListener("change", (e) =>
   e.target.checked ? map.addLayer(noSmokePolyLayerGroup) : map.removeLayer(noSmokePolyLayerGroup);
 });
 
+document.getElementById("toggle-nosmoke-line").addEventListener("change", (e) => {
+  e.target.checked ? map.addLayer(noSmokeLineLayerGroup) : map.removeLayer(noSmokeLineLayerGroup);
+});
+
 document.getElementById("toggle-nosmoke-pt").addEventListener("change", (e) => {
   e.target.checked ? map.addLayer(noSmokeClusterGroup) : map.removeLayer(noSmokeClusterGroup);
 });
@@ -206,20 +262,33 @@ document.getElementById("btn-locate").addEventListener("click", () => {
 
       userMarker = L.marker([userLat, userLng]).addTo(map).bindPopup("您的目前位置").openPopup();
 
-      // 檢查是否位於面狀禁菸區內
-      let inNoSmokeZone = false;
-      let zoneName = "";
+      // 1. 檢查是否位於面狀禁菸區內
+      let warningMsg = "";
       if (noSmokePolyRawData && noSmokePolyRawData.features) {
         for (const poly of noSmokePolyRawData.features) {
           if (poly.geometry && turf.booleanPointInPolygon(userPt, poly)) {
-            inNoSmokeZone = true;
-            zoneName = cleanValue(poly.properties["禁菸區範圍"]) || cleanValue(poly.properties["Name"]) || "禁菸範圍";
+            const zoneName = cleanValue(poly.properties["禁菸區範圍"]) || cleanValue(poly.properties["Name"]) || "禁菸範圍";
+            warningMsg = `⚠️ 警告：您目前位於「${zoneName}」禁菸範圍內！`;
             break;
           }
         }
       }
 
-      // 尋找最近的指定吸菸區
+      // 2. 若未在面狀區內，檢查是否緊鄰禁菸路段（10 公尺內）
+      if (!warningMsg && noSmokeLineRawData && noSmokeLineRawData.features) {
+        for (const line of noSmokeLineRawData.features) {
+          if (line.geometry && (line.geometry.type === "LineString" || line.geometry.type === "MultiLineString")) {
+            const distToLine = turf.pointToLineDistance(userPt, line, { units: "meters" });
+            if (distToLine <= 10) {
+              const lineName = cleanValue(line.properties["禁菸區範圍"]) || cleanValue(line.properties["Name"]) || "禁菸路段";
+              warningMsg = `⚠️ 警告：您緊鄰禁菸路段「${lineName}」（距離約 ${Math.round(distToLine)} 公尺）！`;
+              break;
+            }
+          }
+        }
+      }
+
+      // 3. 尋找最近的指定吸菸區
       let nearestInfo = "";
       if (smokingRawData && smokingRawData.features.length > 0) {
         const nearest = turf.nearestPoint(userPt, smokingRawData);
@@ -245,11 +314,11 @@ document.getElementById("btn-locate").addEventListener("click", () => {
         if (nOpenTime) nearestInfo += `<br/>開放時間：${nOpenTime}`;
       }
 
-      if (inNoSmokeZone) {
+      if (warningMsg) {
         statusBox.classList.add("warning");
-        statusBox.innerHTML = `⚠️ 警告：您目前位於「${zoneName}」禁菸範圍內！<br/>${nearestInfo}`;
+        statusBox.innerHTML = `${warningMsg}<br/>${nearestInfo}`;
       } else {
-        statusBox.innerHTML = `✅ 目前未在公園／校園面狀禁菸區內（仍請留意周邊超商騎樓）。<br/>${nearestInfo}`;
+        statusBox.innerHTML = `✅ 目前未在公園／校園面狀或路段禁菸區內（仍請留意周邊超商騎樓）。<br/>${nearestInfo}`;
       }
     },
     (err) => {
