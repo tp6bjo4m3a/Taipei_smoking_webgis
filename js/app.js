@@ -8,6 +8,10 @@ const map = L.map("map", {
 
 const canvasRenderer = L.canvas({ padding: 0.5 });
 
+// 建立專屬高層級圖層，確保吸菸區永遠在禁菸面與線段之上
+map.createPane("smokingPane");
+map.getPane("smokingPane").style.zIndex = 650;
+
 // 載入內政部國土測繪中心（NLSC）臺灣通用電子地圖
 L.tileLayer("https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}", {
   attribution: "&copy; 內政部國土測繪中心",
@@ -462,7 +466,7 @@ function renderLayers(selectedDistrict) {
     return district.includes(selectedDistrict);
   };
 
-  // 1. 指定吸菸區（改用 Canvas circleMarker，極致流暢，並套用樣態篩選）
+  // 1. 指定吸菸區（高層級 DOM 標記＋加大滑鼠點擊範圍，並套用樣態篩選）
   if (smokingRawData) {
     L.geoJSON(smokingRawData, {
       filter: (feature) => {
@@ -471,16 +475,36 @@ function renderLayers(selectedDistrict) {
         const styleType = (feature.properties || {})["樣態"];
         return classifySmokingStyle(styleType) === currentStyleFilter;
       },
-      pointToLayer: (feature, latlng) =>
-        L.circleMarker(latlng, {
-          renderer: canvasRenderer,
-          radius: 7,
-          fillColor: "#198754",
-          color: "#ffffff",
-          weight: 2,
-          opacity: 1,
-          fillOpacity: 0.95
-        }),
+      pointToLayer: (feature, latlng) => {
+        const icon = L.divIcon({
+          className: "smoking-marker-hitarea",
+          html: `<div style="
+            width: 24px;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+          ">
+            <div style="
+              background: #198754;
+              width: 14px;
+              height: 14px;
+              border-radius: 50%;
+              border: 2px solid #fff;
+              box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+            "></div>
+          </div>`,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+
+        return L.marker(latlng, {
+          icon: icon,
+          pane: "smokingPane",
+          interactive: true
+        });
+      },
       onEachFeature: (feature, layer) => {
         layer.bindPopup(() => {
           const latlng = layer.getLatLng();
