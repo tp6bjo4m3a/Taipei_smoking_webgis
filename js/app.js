@@ -722,6 +722,7 @@ function initCollapsiblePanel() {
       overflow: hidden;
     }
     #control-panel {
+      z-index: 2000 !important;
       transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease;
       max-height: calc(100vh - 32px);
       overflow-y: auto;
@@ -765,7 +766,7 @@ function initCollapsiblePanel() {
       position: fixed;
       top: 16px;
       right: 16px;
-      z-index: 1001;
+      z-index: 2001 !important;
       background: #198754;
       color: #ffffff;
       border: none;
@@ -922,8 +923,8 @@ function initCollapsiblePanel() {
   L.DomEvent.disableScrollPropagation(panel);
   L.DomEvent.disableClickPropagation(openBtn);
 
-  // 手機版（寬度 <= 768px）預設收合，電腦版預設展開
-  setCollapsed(window.innerWidth <= 768);
+  // 手機版與電腦版皆預設展開面板（需要時可手動點擊「收合 ❯」）
+  setCollapsed(false);
 }
 
 if (document.readyState === "loading") {
