@@ -37,7 +37,7 @@ let lastUserLocation = null;
 // 並將網址貼於下方（例如 "https://你的專案-default-rtdb.asia-southeast1.firebasedatabase.app"）
 // 留空則預設使用「時段預估 + 本次瀏覽即時回報」
 // ==========================================
-const CROWD_CLOUD_DB_URL = "";
+const CROWD_CLOUD_DB_URL = "https://taipei-smoking-map-default-rtdb.asia-southeast1.firebasedatabase.app/";
 const CROWD_REPORT_TTL_MS = 60 * 60 * 1000; // 即時回報有效時間：60 分鐘
 let crowdReportsMap = {}; // { [areaId]: { level: "low"|"medium"|"high", timestamp: number } }
 
