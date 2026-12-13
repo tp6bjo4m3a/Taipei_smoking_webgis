@@ -483,3 +483,96 @@ document.getElementById("btn-locate").addEventListener("click", () => {
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
 });
+
+// ==========================================
+// 8. 右側選單側邊收合功能（支援手機自動收合）
+// ==========================================
+function initCollapsiblePanel() {
+  const panel = document.getElementById("control-panel");
+  if (!panel) return;
+
+  // 注入收合動畫、側邊拉把與防水平捲軸樣式
+  const style = document.createElement("style");
+  style.textContent = `
+    html, body {
+      overflow: hidden;
+    }
+    #control-panel {
+      padding: 0 !important;
+      overflow: visible !important;
+      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    #control-panel.collapsed {
+      transform: translateX(calc(100% + 16px));
+    }
+    .panel-inner {
+      padding: 16px;
+      max-height: calc(100vh - 32px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .panel-toggle-btn {
+      position: absolute;
+      top: 12px;
+      left: -42px;
+      width: 42px;
+      height: 46px;
+      background: rgba(255, 255, 255, 0.96);
+      border: none;
+      border-radius: 10px 0 0 10px;
+      box-shadow: -3px 2px 10px rgba(0, 0, 0, 0.16);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      color: #198754;
+      font-weight: bold;
+      transition: background-color 0.2s, color 0.2s;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .panel-toggle-btn:hover {
+      background: #f1f8f5;
+    }
+    .panel-toggle-btn:active {
+      background: #e2f0e9;
+    }
+  `;
+  document.head.appendChild(style);
+
+  // 將原本選單內容包進可捲動容器，避免小螢幕內容過長時被裁切
+  const inner = document.createElement("div");
+  inner.className = "panel-inner";
+  while (panel.firstChild) {
+    inner.appendChild(panel.firstChild);
+  }
+  panel.appendChild(inner);
+
+  // 建立側邊收合拉把按鈕
+  const toggleBtn = document.createElement("button");
+  toggleBtn.id = "btn-toggle-panel";
+  toggleBtn.className = "panel-toggle-btn";
+  toggleBtn.type = "button";
+  panel.appendChild(toggleBtn);
+
+  function setCollapsed(isCollapsed) {
+    panel.classList.toggle("collapsed", isCollapsed);
+    toggleBtn.innerHTML = isCollapsed ? "☰" : "❯";
+    toggleBtn.title = isCollapsed ? "展開選單" : "收合選單";
+    toggleBtn.setAttribute("aria-label", isCollapsed ? "展開選單" : "收合選單");
+  }
+
+  toggleBtn.addEventListener("click", () => {
+    const currentlyCollapsed = panel.classList.contains("collapsed");
+    setCollapsed(!currentlyCollapsed);
+  });
+
+  // 防止點擊或捲動選單時誤觸底層 Leaflet 地圖的拖曳與縮放
+  L.DomEvent.disableClickPropagation(panel);
+  L.DomEvent.disableScrollPropagation(panel);
+
+  // 手機版（寬度 <= 768px）預設收合，電腦版預設展開
+  setCollapsed(window.innerWidth <= 768);
+}
+
+initCollapsiblePanel();
