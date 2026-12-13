@@ -23,10 +23,28 @@ let smokingRawData = null;
 let noSmokePointRawData = null;
 let noSmokePolyRawData = null;
 let noSmokeLineRawData = null;
+let youbikeRawData = null;
+let youbikeLastFetchTime = 0;
+
+// 交通模式（"walking" 或 "youbike"）與最近一次定位座標
+let currentTravelMode = "walking";
+let lastUserLocation = null;
 
 const smokingLayerGroup = L.layerGroup().addTo(map);
 const noSmokePolyLayerGroup = L.layerGroup().addTo(map);
 const noSmokeLineLayerGroup = L.layerGroup().addTo(map);
+const navOverlayGroup = L.layerGroup().addTo(map); // 存放導航路線與借還車高亮標記
+
+// YouBike 2.0 站點聚合圖層（預設先不勾選顯示，需要時可於側邊欄開啟，保持畫面清爽流暢）
+const youbikeClusterGroup = L.markerClusterGroup({
+  chunkedLoading: true,
+  chunkInterval: 100,
+  chunkDelay: 25,
+  removeOutsideVisibleBounds: true,
+  animate: false,
+  maxClusterRadius: 60,
+  disableClusteringAtZoom: 17
+});
 
 // 禁菸點位聚合設定（關閉耗效能動畫、自動移除畫面外節點）
 const noSmokeClusterGroup = L.markerClusterGroup({
@@ -50,6 +68,13 @@ const redPointIcon = L.divIcon({
   html: `<div style="background:#dc3545;width:10px;height:10px;border-radius:50%;border:1.5px solid #fff;"></div>`,
   iconSize: [10, 10],
   iconAnchor: [5, 5]
+});
+
+const youbikeIcon = L.divIcon({
+  className: "custom-yb-dot",
+  html: `<div style="background:#f59f00;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 3px rgba(0,0,0,0.4);"></div>`,
+  iconSize: [12, 12],
+  iconAnchor: [6, 6]
 });
 
 // ==========================================
@@ -117,6 +142,97 @@ function buildNoSmokePopup(p, tagLabel) {
   `;
 }
 
+// YouBike 2.0 站點彈出視窗
+function buildYouBikePopup(st, badgeText = "") {
+  const name = cleanValue(st.sna).replace(/^YouBike2\.0_/, "");
+  const rent = Number(st.available_rent_bikes ?? st.sbi ?? 0);
+  const ret = Number(st.available_return_bikes ?? st.bemp ?? 0);
+  const total = Number(st.quantity ?? st.tot ?? rent + ret);
+  const rentColor = rent > 0 ? "#198754" : "#dc3545";
+  const retColor = ret > 0 ? "#0d6efd" : "#dc3545";
+
+  return `
+    <div style="font-size:13px;line-height:1.5;max-width:250px;">
+      ${badgeText ? `<div style="display:inline-block;padding:2px 6px;margin-bottom:4px;background:#f59f00;color:#fff;border-radius:4px;font-size:11px;font-weight:bold;">${badgeText}</div><br/>` : ""}
+      <strong style="color:#d97706;font-size:14px;">🚲 ${name}</strong><br/>
+      <b>可借車輛：</b><span style="color:${rentColor};font-weight:bold;">${rent} 台</span> ／ <b>可還空位：</b><span style="color:${retColor};font-weight:bold;">${ret} 格</span>（總計 ${total}）<br/>
+      <b>地址：</b>${cleanValue(st.sarea)}${cleanValue(st.ar)}<br/>
+      <span style="color:#666;font-size:11px;">更新時間：${cleanValue(st.mday)}</span>
+    </div>
+  `;
+}
+
+// 抓取臺北市政府 YouBike 2.0 即時資料（內建 60 秒快取避免重複請求）
+const YOUBIKE_API_URL = "https://tcgbusfs.blob.core.windows.net/dotapp/youbike/v2/youbike_immediate.json";
+
+async function fetchYouBikeData(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && youbikeRawData && now - youbikeLastFetchTime < 60000) {
+    return youbikeRawData;
+  }
+  try {
+    const res = await fetch(YOUBIKE_API_URL, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      youbikeRawData = data.filter(
+        (st) =>
+          String(st.act) === "1" &&
+          Number.isFinite(Number(st.latitude)) &&
+          Number.isFinite(Number(st.longitude))
+      );
+      youbikeLastFetchTime = Date.now();
+      renderYouBikeLayer(document.getElementById("district-filter")?.value || "ALL");
+      return youbikeRawData;
+    }
+  } catch (err) {
+    console.warn("YouBike 2.0 即時資料載入失敗：", err);
+  }
+  return youbikeRawData;
+}
+
+function renderYouBikeLayer(selectedDistrict) {
+  youbikeClusterGroup.clearLayers();
+  if (!youbikeRawData) return;
+
+  const markers = [];
+  for (const st of youbikeRawData) {
+    if (selectedDistrict !== "ALL" && !cleanValue(st.sarea).includes(selectedDistrict)) {
+      continue;
+    }
+    const lat = Number(st.latitude);
+    const lng = Number(st.longitude);
+    const m = L.marker([lat, lng], { icon: youbikeIcon });
+    m.bindPopup(() => buildYouBikePopup(st));
+    markers.push(m);
+  }
+  youbikeClusterGroup.addLayers(markers);
+}
+
+// 依條件尋找最近的可用 YouBike 站點（type: "rent" 有車可借 / "return" 有空位可還）
+function findNearestYouBikeStation(lng, lat, type) {
+  if (!youbikeRawData || youbikeRawData.length === 0) return null;
+  const targetPt = turf.point([lng, lat]);
+  let bestStation = null;
+  let minDist = Infinity;
+
+  for (const st of youbikeRawData) {
+    const rent = Number(st.available_rent_bikes ?? st.sbi ?? 0);
+    const ret = Number(st.available_return_bikes ?? st.bemp ?? 0);
+    if (type === "rent" && rent <= 0) continue;
+    if (type === "return" && ret <= 0) continue;
+
+    const stLat = Number(st.latitude);
+    const stLng = Number(st.longitude);
+    const d = turf.distance(targetPt, turf.point([stLng, stLat]), { units: "meters" });
+    if (d < minDist) {
+      minDist = d;
+      bestStation = { ...st, lat: stLat, lng: stLng, straightDist: d };
+    }
+  }
+  return bestStation;
+}
+
 // ==========================================
 // 4. 獨立載入四個 GeoJSON 檔案
 // ==========================================
@@ -147,6 +263,7 @@ Promise.allSettled([
   else errors.push(results[3].reason.message);
 
   renderLayers("ALL");
+  fetchYouBikeData(); // 背景預載臺北市 YouBike 2.0 即時資料
 
   if (errors.length > 0) {
     const statusBox = document.getElementById("status-box");
@@ -248,6 +365,9 @@ function renderLayers(selectedDistrict) {
     }
     noSmokeClusterGroup.addLayers(markers); // 使用 addLayers 批次載入，速度比逐筆 addLayer 快數倍
   }
+
+  // 5. 同步依行政區篩選 YouBike 2.0 站點
+  renderYouBikeLayer(selectedDistrict);
 }
 
 // ==========================================
@@ -274,25 +394,30 @@ document.getElementById("toggle-nosmoke-pt").addEventListener("change", (e) => {
 });
 
 // ==========================================
-// 7. GPS 定位、禁菸檢測與真實步行路線導航
+// 7. GPS 定位、禁菸檢測與真實步行／YouBike 路線導航
 // ==========================================
-async function fetchWalkingRoute(startLng, startLat, endLng, endLat) {
-  const url = `https://router.project-osrm.org/route/v1/foot/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson`;
+async function fetchOsrmRoute(mode, startLng, startLat, endLng, endLat) {
+  // mode: "foot" 使用行人路網；"bike" 使用單車路網
+  const endpoint =
+    mode === "bike"
+      ? `https://routing.openstreetmap.de/routed-bike/route/v1/bike/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson`
+      : `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson`;
+
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6000); // 6 秒逾時保護
+  const timeoutId = setTimeout(() => controller.abort(), 6500);
 
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(endpoint, { signal: controller.signal });
     clearTimeout(timeoutId);
-    if (!res.ok) throw new Error("OSRM 服務暫時無法回應");
+    if (!res.ok) throw new Error(`OSRM ${mode} 服務暫時無法回應`);
     const data = await res.json();
     if (data.code === "Ok" && data.routes && data.routes.length > 0) {
-      return data.routes[0]; // 包含 geometry, distance (公尺), duration (秒)
+      return data.routes[0];
     }
     return null;
   } catch (err) {
     clearTimeout(timeoutId);
-    console.warn("步行路線 API 失敗，改以直線導引：", err);
+    console.warn(`${mode} 路線 API 失敗，改以直線導引：`, err);
     return null;
   }
 }
@@ -303,6 +428,256 @@ function getValidSmokingPoints() {
     (f) => f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)
   );
   return validFeatures.length > 0 ? turf.featureCollection(validFeatures) : null;
+}
+
+// 核心導航計算函式（支援步行與 YouBike 轉乘模式，切換模式時可直接重算）
+async function runNavigation(userLat, userLng, accuracy = 20) {
+  const statusBox = document.getElementById("status-box");
+  statusBox.classList.remove("hidden", "warning");
+
+  const userPt = turf.point([userLng, userLat]);
+
+  // 清除舊定位標記與路線
+  if (userMarker) map.removeLayer(userMarker);
+  if (userAccuracyCircle) map.removeLayer(userAccuracyCircle);
+  if (routeLayer) map.removeLayer(routeLayer);
+  if (targetHighlightMarker) map.removeLayer(targetHighlightMarker);
+  navOverlayGroup.clearLayers();
+
+  // 繪製目前位置與誤差圓
+  userAccuracyCircle = L.circle([userLat, userLng], {
+    radius: Math.min(accuracy, 150),
+    color: "#0d6efd",
+    fillColor: "#0d6efd",
+    fillOpacity: 0.12,
+    weight: 1
+  }).addTo(map);
+
+  userMarker = L.circleMarker([userLat, userLng], {
+    radius: 8,
+    fillColor: "#0d6efd",
+    color: "#ffffff",
+    weight: 3,
+    fillOpacity: 1
+  })
+    .addTo(map)
+    .bindPopup("<b>您的目前位置</b>");
+
+  // 1. 檢查是否位於面狀禁菸區內
+  let warningMsg = "";
+  if (noSmokePolyRawData && noSmokePolyRawData.features) {
+    for (const poly of noSmokePolyRawData.features) {
+      if (poly.geometry && (poly.geometry.type === "Polygon" || poly.geometry.type === "MultiPolygon")) {
+        try {
+          if (turf.booleanPointInPolygon(userPt, poly)) {
+            const zoneName = cleanValue(poly.properties["禁菸區範圍"]) || cleanValue(poly.properties["Name"]) || "禁菸範圍";
+            warningMsg = `⚠️ 警告：您目前位於「${zoneName}」禁菸範圍內！`;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
+  // 2. 檢查是否緊鄰禁菸路段
+  if (!warningMsg && noSmokeLineRawData && noSmokeLineRawData.features) {
+    for (const line of noSmokeLineRawData.features) {
+      if (!line.geometry) continue;
+      try {
+        let minDist = Infinity;
+        if (line.geometry.type === "LineString") {
+          minDist = turf.pointToLineDistance(userPt, line, { units: "meters" });
+        } else if (line.geometry.type === "MultiLineString") {
+          for (const coords of line.geometry.coordinates) {
+            const d = turf.pointToLineDistance(userPt, turf.lineString(coords), { units: "meters" });
+            if (d < minDist) minDist = d;
+          }
+        }
+        if (minDist <= 10) {
+          const lineName = cleanValue(line.properties["禁菸區範圍"]) || cleanValue(line.properties["Name"]) || "禁菸路段";
+          warningMsg = `⚠️ 警告：您緊鄰禁菸路段「${lineName}」（距離約 ${Math.round(minDist)} 公尺）！`;
+          break;
+        }
+      } catch (e) {}
+    }
+  }
+
+  // 3. 尋找最近的指定吸菸區
+  const validSmokingFC = getValidSmokingPoints();
+  if (!validSmokingFC) {
+    map.setView([userLat, userLng], 16);
+    statusBox.classList.add("warning");
+    statusBox.innerHTML = `${warningMsg ? warningMsg + "<br/>" : ""}尚未載入指定吸菸區資料，無法計算最近點位。`;
+    return;
+  }
+
+  const nearest = turf.nearestPoint(userPt, validSmokingFC);
+  const straightMeters = turf.distance(userPt, nearest, { units: "meters" });
+  const [nLng, nLat] = nearest.geometry.coordinates;
+  const np = nearest.properties || {};
+  const nName = cleanValue(np["地點"]) || "指定吸菸區";
+  const nRelPos = cleanValue(np["相對位置"]);
+  const nOpenTime = cleanValue(np["開放時間"]);
+
+  // 高亮顯示目標吸菸區
+  targetHighlightMarker = L.circleMarker([nLat, nLng], {
+    radius: 11,
+    fillColor: "#198754",
+    color: "#ffc107",
+    weight: 3,
+    fillOpacity: 1
+  })
+    .addTo(map)
+    .bindPopup(buildSmokingPopup(np, nLat, nLng));
+
+  let routeInfoHtml = "";
+  let navUrl = `https://www.google.com/maps/dir/?api=1&origin=${userLat},${userLng}&destination=${nLat},${nLng}&travelmode=walking`;
+  let navBtnText = "🧭 開啟 Google Maps 步行導航";
+  const bounds = L.latLngBounds([
+    [userLat, userLng],
+    [nLat, nLng]
+  ]);
+
+  // ========== 模式 A：YouBike 2.0 轉乘規劃 ==========
+  if (currentTravelMode === "youbike") {
+    statusBox.innerHTML = "🚲 正在抓取 YouBike 即時車位並規劃騎乘路線...";
+    await fetchYouBikeData();
+
+    const rentSt = findNearestYouBikeStation(userLng, userLat, "rent");
+    const returnSt = findNearestYouBikeStation(nLng, nLat, "return");
+
+    if (!rentSt || !returnSt) {
+      routeInfoHtml = `<span style="color:#dc3545;">目前無法取得附近可用 YouBike 站點資訊，請改用步行模式。</span>`;
+    } else if (rentSt.sno === returnSt.sno) {
+      // 起迄共用同一站，直接步行即可
+      const walkRoute = await fetchOsrmRoute("foot", userLng, userLat, nLng, nLat);
+      const walkDist = walkRoute ? walkRoute.distance : straightMeters;
+      const walkMins = Math.max(1, Math.round(walkDist / 80));
+      if (walkRoute && walkRoute.geometry) {
+        const l = L.geoJSON(walkRoute.geometry, { style: { color: "#198754", weight: 5, opacity: 0.9 } }).addTo(navOverlayGroup);
+        bounds.extend(l.getBounds());
+      }
+      routeInfoHtml = `💡 距離很近（最近借還為同一站），建議直接步行約 <strong>${formatDistance(walkDist)}</strong>（約 <strong>${walkMins} 分鐘</strong>）。`;
+    } else {
+      // 平行查詢三段路線：步行去借車 + 騎車至還車站 + 步行到吸菸區
+      const [leg1, leg2, leg3] = await Promise.all([
+        fetchOsrmRoute("foot", userLng, userLat, rentSt.lng, rentSt.lat),
+        fetchOsrmRoute("bike", rentSt.lng, rentSt.lat, returnSt.lng, returnSt.lat),
+        fetchOsrmRoute("foot", returnSt.lng, returnSt.lat, nLng, nLat)
+      ]);
+
+      // 繪製三段路線
+      const drawLeg = (routeObj, fallbackCoords, style) => {
+        const layer =
+          routeObj && routeObj.geometry
+            ? L.geoJSON(routeObj.geometry, { style }).addTo(navOverlayGroup)
+            : L.polyline(fallbackCoords, style).addTo(navOverlayGroup);
+        bounds.extend(layer.getBounds());
+      };
+
+      drawLeg(leg1, [[userLat, userLng], [rentSt.lat, rentSt.lng]], { color: "#0d6efd", weight: 4, dashArray: "5, 7" });
+      drawLeg(leg2, [[rentSt.lat, rentSt.lng], [returnSt.lat, returnSt.lng]], { color: "#f59f00", weight: 5, opacity: 0.95 });
+      drawLeg(leg3, [[returnSt.lat, returnSt.lng], [nLat, nLng]], { color: "#198754", weight: 4, dashArray: "5, 7" });
+
+      // 標示借車站與還車站
+      L.circleMarker([rentSt.lat, rentSt.lng], {
+        radius: 9,
+        fillColor: "#0d6efd",
+        color: "#ffffff",
+        weight: 2.5,
+        fillOpacity: 1
+      })
+        .addTo(navOverlayGroup)
+        .bindPopup(buildYouBikePopup(rentSt, "建議借車站"));
+
+      L.circleMarker([returnSt.lat, returnSt.lng], {
+        radius: 9,
+        fillColor: "#f59f00",
+        color: "#ffffff",
+        weight: 2.5,
+        fillOpacity: 1
+      })
+        .addTo(navOverlayGroup)
+        .bindPopup(buildYouBikePopup(returnSt, "建議還車站"));
+
+      const d1 = leg1 ? leg1.distance : rentSt.straightDist;
+      const d2 = leg2 ? leg2.distance : turf.distance(turf.point([rentSt.lng, rentSt.lat]), turf.point([returnSt.lng, returnSt.lat]), { units: "meters" });
+      const d3 = leg3 ? leg3.distance : returnSt.straightDist;
+
+      // 步行 80m/分、市區 YouBike 騎乘 200m/分（時速約 12 公里含紅綠燈）＋ 借還車操作約 1 分鐘
+      const m1 = Math.max(1, Math.round(d1 / 80));
+      const m2 = Math.max(1, Math.round(d2 / 200));
+      const m3 = Math.max(1, Math.round(d3 / 80));
+      const totalMins = m1 + m2 + m3 + 1;
+
+      const rentName = cleanValue(rentSt.sna).replace(/^YouBike2\.0_/, "");
+      const returnName = cleanValue(returnSt.sna).replace(/^YouBike2\.0_/, "");
+      const rentAvail = Number(rentSt.available_rent_bikes ?? rentSt.sbi ?? 0);
+      const returnAvail = Number(returnSt.available_return_bikes ?? returnSt.bemp ?? 0);
+
+      routeInfoHtml = `
+        <div style="margin-top:4px;padding:6px 8px;background:#fff8e6;border-radius:6px;border:1px solid #ffe08a;">
+          🚲 <strong>YouBike 轉乘約 ${totalMins} 分鐘</strong><br/>
+          <span style="color:#0d6efd;">① 步行 ${formatDistance(d1)}（${m1}分）</span>至 <b>${rentName}</b>（可借 ${rentAvail} 台）<br/>
+          <span style="color:#d97706;">② 騎乘 ${formatDistance(d2)}（${m2}分）</span>至 <b>${returnName}</b>（空位 ${returnAvail} 格）<br/>
+          <span style="color:#198754;">③ 步行 ${formatDistance(d3)}（${m3}分）</span>抵達吸菸區
+        </div>
+      `;
+
+      // Google Maps 單車導航（帶入借車站與還車站作為中途點）
+      navUrl = `https://www.google.com/maps/dir/?api=1&origin=${userLat},${userLng}&destination=${nLat},${nLng}&waypoints=${rentSt.lat},${rentSt.lng}|${returnSt.lat},${returnSt.lng}&travelmode=bicycling`;
+      navBtnText = "🚲 開啟 Google Maps 單車導航";
+    }
+  } else {
+    // ========== 模式 B：純步行規劃 ==========
+    statusBox.innerHTML = "🗺️ 已找到最近吸菸區，正在規劃步行路線...";
+    let walkingRoute = null;
+    if (straightMeters <= 20000) {
+      walkingRoute = await fetchOsrmRoute("foot", userLng, userLat, nLng, nLat);
+    }
+
+    if (walkingRoute && walkingRoute.geometry) {
+      routeLayer = L.geoJSON(walkingRoute.geometry, {
+        style: { color: "#198754", weight: 5, opacity: 0.9 }
+      }).addTo(map);
+      bounds.extend(routeLayer.getBounds());
+
+      const walkDist = formatDistance(walkingRoute.distance);
+      const walkMins = Math.max(1, Math.round(walkingRoute.distance / 80));
+      routeInfoHtml = `步行約 <strong>${walkDist}</strong>（約 <strong>${walkMins} 分鐘</strong>）`;
+    } else {
+      routeLayer = L.polyline(
+        [
+          [userLat, userLng],
+          [nLat, nLng]
+        ],
+        { color: "#198754", weight: 4, dashArray: "6, 8" }
+      ).addTo(map);
+      routeInfoHtml = `直線距離約 <strong>${formatDistance(straightMeters)}</strong>`;
+    }
+  }
+
+  map.fitBounds(bounds, { padding: [55, 55], maxZoom: 17 });
+  targetHighlightMarker.openPopup();
+
+  let infoHtml = `最近吸菸區：<strong>${nName}</strong><br/>${routeInfoHtml}`;
+  if (nRelPos) infoHtml += `<br/>相對位置：${nRelPos}`;
+  if (nOpenTime) infoHtml += `<br/>開放時間：${nOpenTime}`;
+  infoHtml += `
+    <div style="margin-top:8px;">
+      <a href="${navUrl}" target="_blank" rel="noopener noreferrer"
+         style="display:block;text-align:center;padding:8px;background:#0d6efd;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;">
+         ${navBtnText}
+      </a>
+    </div>
+  `;
+
+  if (warningMsg) {
+    statusBox.classList.add("warning");
+    statusBox.innerHTML = `${warningMsg}<br/>${infoHtml}`;
+  } else {
+    statusBox.innerHTML = `✅ 目前未在公園／校園面狀或路段禁菸區內。<br/>${infoHtml}`;
+  }
 }
 
 document.getElementById("btn-locate").addEventListener("click", () => {
@@ -318,163 +693,12 @@ document.getElementById("btn-locate").addEventListener("click", () => {
 
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
-      const userLng = pos.coords.longitude;
-      const userLat = pos.coords.latitude;
-      const accuracy = pos.coords.accuracy || 20;
-      const userPt = turf.point([userLng, userLat]);
-
-      // 清除舊定位標記與路線
-      if (userMarker) map.removeLayer(userMarker);
-      if (userAccuracyCircle) map.removeLayer(userAccuracyCircle);
-      if (routeLayer) map.removeLayer(routeLayer);
-      if (targetHighlightMarker) map.removeLayer(targetHighlightMarker);
-
-      // 繪製目前位置與誤差圓
-      userAccuracyCircle = L.circle([userLat, userLng], {
-        radius: Math.min(accuracy, 150),
-        color: "#0d6efd",
-        fillColor: "#0d6efd",
-        fillOpacity: 0.12,
-        weight: 1
-      }).addTo(map);
-
-      userMarker = L.circleMarker([userLat, userLng], {
-        radius: 8,
-        fillColor: "#0d6efd",
-        color: "#ffffff",
-        weight: 3,
-        fillOpacity: 1
-      })
-        .addTo(map)
-        .bindPopup("<b>您的目前位置</b>");
-
-      // 1. 檢查是否位於面狀禁菸區內
-      let warningMsg = "";
-      if (noSmokePolyRawData && noSmokePolyRawData.features) {
-        for (const poly of noSmokePolyRawData.features) {
-          if (poly.geometry && (poly.geometry.type === "Polygon" || poly.geometry.type === "MultiPolygon")) {
-            try {
-              if (turf.booleanPointInPolygon(userPt, poly)) {
-                const zoneName = cleanValue(poly.properties["禁菸區範圍"]) || cleanValue(poly.properties["Name"]) || "禁菸範圍";
-                warningMsg = `⚠️ 警告：您目前位於「${zoneName}」禁菸範圍內！`;
-                break;
-              }
-            } catch (e) {}
-          }
-        }
-      }
-
-      // 2. 檢查是否緊鄰禁菸路段（相容 LineString 與 MultiLineString）
-      if (!warningMsg && noSmokeLineRawData && noSmokeLineRawData.features) {
-        for (const line of noSmokeLineRawData.features) {
-          if (!line.geometry) continue;
-          try {
-            let minDist = Infinity;
-            if (line.geometry.type === "LineString") {
-              minDist = turf.pointToLineDistance(userPt, line, { units: "meters" });
-            } else if (line.geometry.type === "MultiLineString") {
-              for (const coords of line.geometry.coordinates) {
-                const d = turf.pointToLineDistance(userPt, turf.lineString(coords), { units: "meters" });
-                if (d < minDist) minDist = d;
-              }
-            }
-            if (minDist <= 10) {
-              const lineName = cleanValue(line.properties["禁菸區範圍"]) || cleanValue(line.properties["Name"]) || "禁菸路段";
-              warningMsg = `⚠️ 警告：您緊鄰禁菸路段「${lineName}」（距離約 ${Math.round(minDist)} 公尺）！`;
-              break;
-            }
-          } catch (e) {}
-        }
-      }
-
-      // 3. 尋找最近的指定吸菸區並規劃步行路線
-      const validSmokingFC = getValidSmokingPoints();
-      if (!validSmokingFC) {
-        map.setView([userLat, userLng], 16);
-        statusBox.classList.add("warning");
-        statusBox.innerHTML = `${warningMsg ? warningMsg + "<br/>" : ""}尚未載入指定吸菸區資料，無法計算最近點位。`;
-        return;
-      }
-
-      const nearest = turf.nearestPoint(userPt, validSmokingFC);
-      const straightMeters = turf.distance(userPt, nearest, { units: "meters" });
-      const [nLng, nLat] = nearest.geometry.coordinates;
-      const np = nearest.properties || {};
-      const nName = cleanValue(np["地點"]) || "指定吸菸區";
-      const nRelPos = cleanValue(np["相對位置"]);
-      const nOpenTime = cleanValue(np["開放時間"]);
-
-      // 高亮顯示目標吸菸區
-      targetHighlightMarker = L.circleMarker([nLat, nLng], {
-        radius: 11,
-        fillColor: "#198754",
-        color: "#ffc107",
-        weight: 3,
-        fillOpacity: 1
-      })
-        .addTo(map)
-        .bindPopup(buildSmokingPopup(np, nLat, nLng));
-
-      statusBox.innerHTML = "🗺️ 已找到最近吸菸區，正在規劃步行路線...";
-
-      // 呼叫 OSRM 取得真實步行路線（若距離過遠超過 20 公里則直接畫直線）
-      let routeInfoText = `直線距離約 <strong>${formatDistance(straightMeters)}</strong>`;
-      let walkingRoute = null;
-
-      if (straightMeters <= 20000) {
-        walkingRoute = await fetchWalkingRoute(userLng, userLat, nLng, nLat);
-      }
-
-      if (walkingRoute && walkingRoute.geometry) {
-        // 繪製真實街道步行路線
-        routeLayer = L.geoJSON(walkingRoute.geometry, {
-          style: {
-            color: "#198754",
-            weight: 5,
-            opacity: 0.9
-          }
-        }).addTo(map);
-
-        const walkDist = formatDistance(walkingRoute.distance);
-        const walkMins = Math.max(1, Math.round(walkingRoute.duration / 60));
-        routeInfoText = `步行約 <strong>${walkDist}</strong>（約 <strong>${walkMins} 分鐘</strong>）`;
-      } else {
-        // 備援：繪製導引虛線
-        routeLayer = L.polyline(
-          [
-            [userLat, userLng],
-            [nLat, nLng]
-          ],
-          { color: "#198754", weight: 4, dashArray: "6, 8" }
-        ).addTo(map);
-      }
-
-      // 自動縮放畫面以同時容納起點、終點與整條路線
-      const bounds = routeLayer.getBounds().extend([userLat, userLng]).extend([nLat, nLng]);
-      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 17 });
-      targetHighlightMarker.openPopup();
-
-      // Google Maps 步行導航連結
-      const navUrl = `https://www.google.com/maps/dir/?api=1&origin=${userLat},${userLng}&destination=${nLat},${nLng}&travelmode=walking`;
-
-      let infoHtml = `最近吸菸區：<strong>${nName}</strong><br/>${routeInfoText}`;
-      if (nRelPos) infoHtml += `<br/>相對位置：${nRelPos}`;
-      if (nOpenTime) infoHtml += `<br/>開放時間：${nOpenTime}`;
-      infoHtml += `
-        <div style="margin-top:8px;">
-          <a href="${navUrl}" target="_blank" rel="noopener noreferrer"
-             style="display:block;text-align:center;padding:8px;background:#0d6efd;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;">
-             🧭 開啟 Google Maps 步行導航
-          </a>
-        </div>
-      `;
-
-      if (warningMsg) {
-        statusBox.classList.add("warning");
-        statusBox.innerHTML = `${warningMsg}<br/>${infoHtml}`;
-      } else {
-        statusBox.innerHTML = `✅ 目前未在公園／校園面狀或路段禁菸區內。<br/>${infoHtml}`;
-      }
+      lastUserLocation = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy || 20
+      };
+      await runNavigation(lastUserLocation.lat, lastUserLocation.lng, lastUserLocation.accuracy);
     },
     (err) => {
       statusBox.classList.add("warning");
@@ -485,94 +709,225 @@ document.getElementById("btn-locate").addEventListener("click", () => {
 });
 
 // ==========================================
-// 8. 右側選單側邊收合功能（支援手機自動收合）
+// 8. 右側選單側邊收合與 YouBike 控制項注入
 // ==========================================
 function initCollapsiblePanel() {
   const panel = document.getElementById("control-panel");
-  if (!panel) return;
+  if (!panel || document.getElementById("btn-open-panel")) return;
 
-  // 注入收合動畫、側邊拉把與防水平捲軸樣式
+  // 注入收合動畫與懸浮按鈕樣式
   const style = document.createElement("style");
   style.textContent = `
     html, body {
       overflow: hidden;
     }
     #control-panel {
-      padding: 0 !important;
-      overflow: visible !important;
-      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    #control-panel.collapsed {
-      transform: translateX(calc(100% + 16px));
-    }
-    .panel-inner {
-      padding: 16px;
+      transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease;
       max-height: calc(100vh - 32px);
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
     }
-    .panel-toggle-btn {
-      position: absolute;
-      top: 12px;
-      left: -42px;
-      width: 42px;
-      height: 46px;
-      background: rgba(255, 255, 255, 0.96);
-      border: none;
-      border-radius: 10px 0 0 10px;
-      box-shadow: -3px 2px 10px rgba(0, 0, 0, 0.16);
-      cursor: pointer;
+    #control-panel.collapsed {
+      transform: translateX(calc(100% + 24px));
+      opacity: 0;
+      pointer-events: none;
+    }
+    .panel-header-row {
       display: flex;
       align-items: center;
-      justify-content: center;
-      font-size: 18px;
-      color: #198754;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid #eee;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .panel-header-row h2 {
+      margin-bottom: 0 !important;
+      padding-bottom: 0 !important;
+      border-bottom: none !important;
+    }
+    .panel-close-btn {
+      background: #f1f3f5;
+      color: #495057;
+      border: none;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 13px;
       font-weight: bold;
-      transition: background-color 0.2s, color 0.2s;
+      cursor: pointer;
+      flex-shrink: 0;
       -webkit-tap-highlight-color: transparent;
     }
-    .panel-toggle-btn:hover {
-      background: #f1f8f5;
+    .panel-close-btn:active {
+      background: #dee2e6;
     }
-    .panel-toggle-btn:active {
-      background: #e2f0e9;
+    .floating-open-btn {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 1001;
+      background: #198754;
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: bold;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .floating-open-btn.visible {
+      display: flex;
+    }
+    .floating-open-btn:active {
+      background: #146c43;
+    }
+    .travel-mode-switch {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .mode-btn {
+      flex: 1;
+      padding: 6px 8px;
+      border: 1px solid #ced4da;
+      background: #f8f9fa;
+      color: #495057;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .mode-btn.active {
+      background: #e7f5ff;
+      border-color: #0d6efd;
+      color: #0d6efd;
+    }
+    .legend-dot.yellow {
+      background-color: #f59f00;
+    }
+    .yb-refresh-btn {
+      margin-left: auto;
+      padding: 2px 6px;
+      font-size: 11px;
+      background: #fff3cd;
+      border: 1px solid #ffc107;
+      color: #664d03;
+      border-radius: 4px;
+      cursor: pointer;
     }
   `;
   document.head.appendChild(style);
 
-  // 將原本選單內容包進可捲動容器，避免小螢幕內容過長時被裁切
-  const inner = document.createElement("div");
-  inner.className = "panel-inner";
-  while (panel.firstChild) {
-    inner.appendChild(panel.firstChild);
-  }
-  panel.appendChild(inner);
+  // 在定位按鈕下方注入「步行／YouBike」模式切換列
+  const locateBtn = document.getElementById("btn-locate");
+  if (locateBtn && !document.getElementById("travel-mode-switch")) {
+    const modeRow = document.createElement("div");
+    modeRow.id = "travel-mode-switch";
+    modeRow.className = "travel-mode-switch";
+    modeRow.innerHTML = `
+      <button type="button" class="mode-btn active" data-mode="walking">🚶 步行</button>
+      <button type="button" class="mode-btn" data-mode="youbike">🚲 YouBike</button>
+    `;
+    locateBtn.insertAdjacentElement("afterend", modeRow);
 
-  // 建立側邊收合拉把按鈕
-  const toggleBtn = document.createElement("button");
-  toggleBtn.id = "btn-toggle-panel";
-  toggleBtn.className = "panel-toggle-btn";
-  toggleBtn.type = "button";
-  panel.appendChild(toggleBtn);
+    modeRow.querySelectorAll(".mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        modeRow.querySelectorAll(".mode-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentTravelMode = btn.dataset.mode;
+        // 如果已經定位過，切換模式立刻重新規劃路線
+        if (lastUserLocation) {
+          runNavigation(lastUserLocation.lat, lastUserLocation.lng, lastUserLocation.accuracy);
+        }
+      });
+    });
+  }
+
+  // 在圖層開關區塊加入「YouBike 2.0 即時站點」開關與手動更新鈕
+  const togglePtEl = document.getElementById("toggle-nosmoke-pt");
+  if (togglePtEl && !document.getElementById("toggle-youbike")) {
+    const controlGroup = togglePtEl.closest(".control-group");
+    if (controlGroup) {
+      const ybLabel = document.createElement("label");
+      ybLabel.className = "checkbox-label";
+      ybLabel.innerHTML = `
+        <input type="checkbox" id="toggle-youbike" />
+        <span class="legend-dot yellow"></span> YouBike 2.0 即時站點
+        <button type="button" id="btn-refresh-yb" class="yb-refresh-btn" title="更新即時車位">🔄 更新</button>
+      `;
+      controlGroup.appendChild(ybLabel);
+
+      document.getElementById("toggle-youbike").addEventListener("change", async (e) => {
+        if (e.target.checked) {
+          await fetchYouBikeData();
+          map.addLayer(youbikeClusterGroup);
+        } else {
+          map.removeLayer(youbikeClusterGroup);
+        }
+      });
+
+      document.getElementById("btn-refresh-yb").addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        btn.textContent = "更新中...";
+        await fetchYouBikeData(true);
+        btn.textContent = "🔄 更新";
+      });
+    }
+  }
+
+  // 在選單標題右側加上「收合 ❯」按鈕
+  const titleEl = panel.querySelector("h2");
+  const closeBtn = document.createElement("button");
+  closeBtn.id = "btn-close-panel";
+  closeBtn.className = "panel-close-btn";
+  closeBtn.type = "button";
+  closeBtn.textContent = "收合 ❯";
+
+  if (titleEl) {
+    const headerRow = document.createElement("div");
+    headerRow.className = "panel-header-row";
+    titleEl.parentNode.insertBefore(headerRow, titleEl);
+    headerRow.appendChild(titleEl);
+    headerRow.appendChild(closeBtn);
+  } else {
+    panel.insertBefore(closeBtn, panel.firstChild);
+  }
+
+  // 建立收合時顯示於右上角的懸浮「☰ 選單」按鈕
+  const openBtn = document.createElement("button");
+  openBtn.id = "btn-open-panel";
+  openBtn.className = "floating-open-btn";
+  openBtn.type = "button";
+  openBtn.textContent = "☰ 選單";
+  document.body.appendChild(openBtn);
 
   function setCollapsed(isCollapsed) {
     panel.classList.toggle("collapsed", isCollapsed);
-    toggleBtn.innerHTML = isCollapsed ? "☰" : "❯";
-    toggleBtn.title = isCollapsed ? "展開選單" : "收合選單";
-    toggleBtn.setAttribute("aria-label", isCollapsed ? "展開選單" : "收合選單");
+    openBtn.classList.toggle("visible", isCollapsed);
   }
 
-  toggleBtn.addEventListener("click", () => {
-    const currentlyCollapsed = panel.classList.contains("collapsed");
-    setCollapsed(!currentlyCollapsed);
-  });
+  closeBtn.addEventListener("click", () => setCollapsed(true));
+  openBtn.addEventListener("click", () => setCollapsed(false));
 
-  // 防止點擊或捲動選單時誤觸底層 Leaflet 地圖的拖曳與縮放
+  // 防止點擊或捲動選單時誤觸底層地圖
   L.DomEvent.disableClickPropagation(panel);
   L.DomEvent.disableScrollPropagation(panel);
+  L.DomEvent.disableClickPropagation(openBtn);
 
   // 手機版（寬度 <= 768px）預設收合，電腦版預設展開
   setCollapsed(window.innerWidth <= 768);
 }
 
-initCollapsiblePanel();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initCollapsiblePanel);
+} else {
+  initCollapsiblePanel();
+}
